@@ -1,0 +1,169 @@
+package com.limenseguridad.tracer
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class Vehicle(
+    val id: Int,
+    val imei: String,
+    val nombre: String,
+    val patente: String,
+    val protocolo: String,
+    val online: Boolean,
+    val lat: Double?,
+    val lng: Double?,
+    val velocidad: Double,
+    val acc: Boolean,
+    val armado: Boolean,
+    val corteMotor: Boolean,
+    val bateria: String
+)
+
+data class GpsAlert(
+    val id: Int,
+    val tipo: String,
+    val mensaje: String,
+    val dispositivo: String,
+    val fecha: String,
+    val leida: Boolean
+)
+
+class ApiClient(context: Context) {
+    private val prefs = context.getSharedPreferences("limen_tracer_prefs", Context.MODE_PRIVATE)
+    private val baseUrl = "https://gps.limenseguridad.com"
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    fun getToken(): String? = prefs.getString("token", null)
+    fun getUserName(): String = prefs.getString("user_name", "Usuario") ?: "Usuario"
+
+    fun logout() {
+        prefs.edit().clear().apply()
+    }
+
+    suspend fun login(email: String, password: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("email", email).put("password", password).toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/login")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string() ?: "{}"
+                val json = JSONObject(raw)
+                if (!res.isSuccessful || !json.optBoolean("ok", false)) {
+                    return@withContext Result.failure(Exception(json.optString("error", "Error de acceso (${res.code})")))
+                }
+                val token = json.getString("token")
+                val userObj = json.optJSONObject("usuario")
+                val nombre = userObj?.optString("nombre", email) ?: email
+                prefs.edit().putString("token", token).putString("user_name", nombre).apply()
+                Result.success(nombre)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getVehicles(): Result<List<Vehicle>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/dispositivos")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (res.code == 401) return@withContext Result.failure(Exception("401"))
+                val arr = JSONArray(res.body?.string() ?: "[]")
+                val list = mutableListOf<Vehicle>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(
+                        Vehicle(
+                            id = o.optInt("id"),
+                            imei = o.optString("imei"),
+                            nombre = o.optString("nombre").ifBlank { o.optString("imei") },
+                            patente = o.optString("patente", ""),
+                            protocolo = o.optString("protocolo", "coban"),
+                            online = o.optInt("online", 0) == 1,
+                            lat = if (o.isNull("lat")) null else o.optDouble("lat"),
+                            lng = if (o.isNull("lng")) null else o.optDouble("lng"),
+                            velocidad = o.optDouble("velocidad", 0.0),
+                            acc = o.optInt("acc", 0) == 1,
+                            armado = o.optInt("armado", 0) == 1,
+                            corteMotor = o.optInt("corte_motor", 0) == 1,
+                            bateria = o.optString("bateria", "")
+                        )
+                    )
+                }
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getAlerts(): Result<List<GpsAlert>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/alertas")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (res.code == 401) return@withContext Result.failure(Exception("401"))
+                val arr = JSONArray(res.body?.string() ?: "[]")
+                val list = mutableListOf<GpsAlert>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(
+                        GpsAlert(
+                            id = o.optInt("id"),
+                            tipo = o.optString("tipo", "alerta"),
+                            mensaje = o.optString("mensaje", ""),
+                            dispositivo = o.optString("dispositivo", o.optString("imei", "")),
+                            fecha = o.optString("fecha", ""),
+                            leida = o.optInt("leida", 0) == 1
+                        )
+                    )
+                }
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendCommand(imei: String, cmd: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val body = JSONObject().put("cmd", cmd).toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/dispositivos/$imei/comando")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val json = JSONObject(res.body?.string() ?: "{}")
+                val msg = json.optString("mensaje", if (res.isSuccessful) "Comando enviado" else "Error")
+                if (res.isSuccessful && json.optBoolean("ok", false)) Result.success(msg)
+                else Result.failure(Exception(msg))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}
