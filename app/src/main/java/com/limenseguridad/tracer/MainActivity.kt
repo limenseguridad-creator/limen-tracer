@@ -714,12 +714,10 @@ fun ZonesTab(
     var newRadius by remember { mutableStateOf("250") }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (canManage) {
-            Button(onClick = { showNew = !showNew }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (showNew) "Cancelar" else "Nueva Zona (Círculo)")
-            }
+        Button(onClick = { showNew = !showNew }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (showNew) "Cancelar" else "Nueva Zona (Círculo)")
         }
 
         if (showNew) {
@@ -767,10 +765,8 @@ fun ZonesTab(
                                 )
                             }
                             Text("Ver", color = AccentPurple, fontSize = 12.sp)
-                            if (canManage) {
-                                IconButton(onClick = { onDeleteZone(g.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedWarn, modifier = Modifier.size(18.dp))
-                                }
+                            IconButton(onClick = { onDeleteZone(g.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedWarn, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
