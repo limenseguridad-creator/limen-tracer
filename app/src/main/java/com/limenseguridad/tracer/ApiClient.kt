@@ -16,6 +16,7 @@ data class Vehicle(
     val imei: String,
     val nombre: String,
     val patente: String,
+    val tipo: String,
     val protocolo: String,
     val online: Boolean,
     val lat: Double?,
@@ -24,6 +25,7 @@ data class Vehicle(
     val acc: Boolean,
     val armado: Boolean,
     val corteMotor: Boolean,
+    val alertaActiva: Boolean,
     val bateria: String
 )
 
@@ -76,6 +78,30 @@ class ApiClient(context: Context) {
         }
     }
 
+    suspend fun loginWithGoogle(email: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("email", email).put("nombre", email.substringBefore("@")).toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/login/google")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string() ?: "{}"
+                val json = JSONObject(raw)
+                if (!res.isSuccessful || !json.optBoolean("ok", false)) {
+                    return@withContext Result.failure(Exception(json.optString("error", "Error Google (${res.code})")))
+                }
+                val token = json.getString("token")
+                val userObj = json.optJSONObject("usuario")
+                val nombre = userObj?.optString("nombre", email) ?: email
+                prefs.edit().putString("token", token).putString("user_name", nombre).apply()
+                Result.success(nombre)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun getVehicles(): Result<List<Vehicle>> = withContext(Dispatchers.IO) {
         try {
             val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
@@ -96,6 +122,7 @@ class ApiClient(context: Context) {
                             imei = o.optString("imei"),
                             nombre = o.optString("nombre").ifBlank { o.optString("imei") },
                             patente = o.optString("patente", ""),
+                            tipo = o.optString("tipo", "auto"),
                             protocolo = o.optString("protocolo", "coban"),
                             online = o.optInt("online", 0) == 1,
                             lat = if (o.isNull("lat")) null else o.optDouble("lat"),
@@ -104,6 +131,7 @@ class ApiClient(context: Context) {
                             acc = o.optInt("acc", 0) == 1,
                             armado = o.optInt("armado", 0) == 1,
                             corteMotor = o.optInt("corte_motor", 0) == 1,
+                            alertaActiva = o.optInt("alerta_activa", 0) == 1,
                             bateria = o.optString("bateria", "")
                         )
                     )

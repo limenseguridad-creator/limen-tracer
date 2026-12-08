@@ -1,9 +1,18 @@
 package com.limenseguridad.tracer
 
+import android.accounts.AccountManager
+import android.app.Activity
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.preference.PreferenceManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -27,8 +37,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.socket.client.IO
+import io.socket.client.Socket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
@@ -39,6 +52,7 @@ private val BgDark = Color(0xFF080B14)
 private val CardDark = Color(0xFF111827)
 private val AccentPurple = Color(0xFF6366F1)
 private val GreenOk = Color(0xFF10B981)
+private val AmberWarn = Color(0xFFF59E0B)
 private val RedWarn = Color(0xFFEF4444)
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +78,57 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+fun vehicleIcon(tipo: String): ImageVector {
+    return when (tipo.lowercase()) {
+        "moto", "motocicleta" -> Icons.Default.TwoWheeler
+        "camion", "camión", "truck" -> Icons.Default.LocalShipping
+        "camioneta", "utilitario", "van" -> Icons.Default.AirportShuttle
+        "bici", "bicicleta" -> Icons.Default.PedalBike
+        else -> Icons.Default.DirectionsCar
+    }
+}
+
+fun vehicleEmoji(tipo: String): String {
+    return when (tipo.lowercase()) {
+        "moto", "motocicleta" -> "🏍"
+        "camion", "camión", "truck" -> "🚛"
+        "camioneta", "utilitario", "van" -> "🚐"
+        "bici", "bicicleta" -> "🚲"
+        else -> "🚗"
+    }
+}
+
+fun vehicleStatusColor(v: Vehicle): Int {
+    return when {
+        v.alertaActiva || v.corteMotor -> android.graphics.Color.parseColor("#EF4444")
+        !v.online -> android.graphics.Color.parseColor("#64748B")
+        v.velocidad > 2 -> android.graphics.Color.parseColor("#10B981")
+        else -> android.graphics.Color.parseColor("#F59E0B")
+    }
+}
+
+fun createVehicleMarkerDrawable(context: Context, v: Vehicle): BitmapDrawable {
+    val size = 96
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vehicleStatusColor(v) }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+    }
+    canvas.drawCircle(size / 2f, size / 2f, 38f, bgPaint)
+    canvas.drawCircle(size / 2f, size / 2f, 38f, borderPaint)
+
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 42f
+        textAlign = Paint.Align.CENTER
+    }
+    val yPos = size / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(vehicleEmoji(v.tipo), size / 2f, yPos, textPaint)
+    return BitmapDrawable(context.resources, bmp)
+}
+
 @Composable
 fun LoginScreen(api: ApiClient, onLoggedIn: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -71,6 +136,23 @@ fun LoginScreen(api: ApiClient, onLoggedIn: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+
+    val googlePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val pickedEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!pickedEmail.isNullOrBlank()) {
+                loading = true
+                error = null
+                scope.launch {
+                    val res = api.loginWithGoogle(pickedEmail.trim())
+                    loading = false
+                    res.onSuccess { onLoggedIn() }.onFailure { error = it.message }
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier.fillMaxSize().background(BgDark).padding(24.dp),
@@ -81,7 +163,7 @@ fun LoginScreen(api: ApiClient, onLoggedIn: () -> Unit) {
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Image(
                     painter = painterResource(id = R.drawable.limen_logo),
                     contentDescription = "Limen Tracer",
@@ -125,6 +207,22 @@ fun LoginScreen(api: ApiClient, onLoggedIn: () -> Unit) {
                 ) {
                     Text(if (loading) "Ingresando..." else "Ingresar")
                 }
+
+                Text("— o —", fontSize = 12.sp, color = Color(0xFF64748B))
+
+                OutlinedButton(
+                    onClick = {
+                        val intent = AccountManager.newChooseAccountIntent(
+                            null, null, arrayOf("com.google"), null, null, null, null
+                        )
+                        googlePickerLauncher.launch(intent)
+                    },
+                    enabled = !loading,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Color.Black)
+                ) {
+                    Text("G  Ingresar con Google", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -150,10 +248,53 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
         api.getAlerts().onSuccess { alerts = it }
     }
 
+    // Real-time Socket.io + fallback polling
+    DisposableEffect(Unit) {
+        val tok = api.getToken()
+        var socket: Socket? = null
+        if (!tok.isNullOrBlank()) {
+            try {
+                val opts = IO.Options().apply {
+                    auth = mapOf("token" to tok)
+                    reconnection = true
+                }
+                socket = IO.socket("https://gps.limenseguridad.com", opts)
+                socket.on("posicion") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    val imei = data.optString("imei")
+                    if (imei.isNotBlank()) {
+                        vehicles = vehicles.map { v ->
+                            if (v.imei == imei) {
+                                v.copy(
+                                    online = true,
+                                    lat = if (data.isNull("lat")) v.lat else data.optDouble("lat"),
+                                    lng = if (data.isNull("lng")) v.lng else data.optDouble("lng"),
+                                    velocidad = data.optDouble("velocidad", v.velocidad),
+                                    acc = if (data.has("acc")) data.optInt("acc", 0) == 1 else v.acc
+                                )
+                            } else v
+                        }
+                    }
+                }
+                socket.on("offline") { args ->
+                    val imei = args.firstOrNull()?.toString() ?: return@on
+                    vehicles = vehicles.map { v -> if (v.imei == imei) v.copy(online = false) else v }
+                }
+                socket.on("alerta") {
+                    scope.launch { api.getAlerts().onSuccess { alerts = it } }
+                }
+                socket.connect()
+            } catch (_: Exception) {}
+        }
+        onDispose {
+            try { socket?.disconnect(); socket?.off() } catch (_: Exception) {}
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             refreshData()
-            delay(10000)
+            delay(15000)
         }
     }
 
@@ -256,7 +397,8 @@ fun MapTab(vehicles: List<Vehicle>, selected: Vehicle?, onSelect: (Vehicle) -> U
                 val marker = Marker(map).apply {
                     position = GeoPoint(v.lat!!, v.lng!!)
                     title = "${v.nombre} (${v.velocidad.toInt()} km/h)"
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    icon = createVehicleMarkerDrawable(context, v)
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                     setOnMarkerClickListener { _, _ ->
                         onSelect(v)
                         true
@@ -276,18 +418,29 @@ fun MapTab(vehicles: List<Vehicle>, selected: Vehicle?, onSelect: (Vehicle) -> U
 fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(vehicles) { v ->
+            val stColor = Color(vehicleStatusColor(v))
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDark),
                 modifier = Modifier.fillMaxWidth().clickable { onSelect(v) }
             ) {
                 Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(if (v.online) GreenOk else Color.Gray))
+                    Box(
+                        modifier = Modifier.size(38.dp).clip(CircleShape).background(stColor.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(vehicleIcon(v.tipo), contentDescription = v.tipo, tint = stColor, modifier = Modifier.size(20.dp))
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(v.nombre, fontWeight = FontWeight.Bold, color = Color.White)
                         Text("${v.imei}${if (v.patente.isNotBlank()) " · ${v.patente}" else ""}", fontSize = 12.sp, color = Color(0xFF94A3B8))
                     }
-                    Text(if (v.online) "${v.velocidad.toInt()} km/h" else "Offline", color = if (v.online) GreenOk else Color.Gray, fontSize = 12.sp)
+                    Text(
+                        if (v.online) "${v.velocidad.toInt()} km/h" else "Offline",
+                        color = stColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
