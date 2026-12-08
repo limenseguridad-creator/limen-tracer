@@ -238,6 +238,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<GpsAlert>>(emptyList()) }
     var geofences by remember { mutableStateOf<List<Geofence>>(emptyList()) }
+    var drivers by remember { mutableStateOf<List<Driver>>(emptyList()) }
     var routePoints by remember { mutableStateOf<List<RoutePoint>>(emptyList()) }
     var playbackIdx by remember { mutableIntStateOf(-1) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -256,6 +257,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
         }.onFailure { if (it.message == "401") onLogout() }
         api.getAlerts().onSuccess { alerts = it }
         api.getGeofences().onSuccess { geofences = it }
+        api.getDrivers().onSuccess { drivers = it }
         val perm = api.getHistorialPermiso()
         historialPermitido = perm
         if (perm) {
@@ -379,6 +381,12 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                     icon = { Icon(Icons.Default.Place, null) },
                     label = { Text("Zonas") }
                 )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
+                    icon = { Icon(Icons.Default.Menu, null) },
+                    label = { Text("Más") }
+                )
             }
         }
     ) { padding ->
@@ -425,6 +433,21 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                                 api.getGeofences().onSuccess { geofences = it }
                             }
                         }
+                    },
+                    onDeleteZone = { id ->
+                        scope.launch {
+                            if (api.deleteGeofence(id)) {
+                                api.getGeofences().onSuccess { geofences = it }
+                            }
+                        }
+                    }
+                )
+                4 -> MoreTab(
+                    api = api,
+                    vehicles = vehicles,
+                    drivers = drivers,
+                    onRefreshDrivers = {
+                        scope.launch { api.getDrivers().onSuccess { drivers = it } }
                     }
                 )
             }
@@ -516,6 +539,15 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                     },
                     onPlayPause = { isPlaying = !isPlaying },
                     onSeek = { idx -> isPlaying = false; playbackIdx = idx },
+                    onUpdateVehicle = { nom, pat, tipo ->
+                        scope.launch {
+                            statusMsg = "Guardando..."
+                            api.updateVehicle(v.id, nom, pat, tipo, v.protocolo).onSuccess {
+                                statusMsg = "Vehículo actualizado"
+                                refreshData()
+                            }.onFailure { statusMsg = it.message ?: "Error al guardar" }
+                        }
+                    },
                     onCommand = { cmd ->
                         scope.launch {
                             statusMsg = "Enviando comando..."
@@ -669,7 +701,8 @@ fun ZonesTab(
     defaultLat: Double,
     defaultLng: Double,
     onSelect: (Geofence) -> Unit,
-    onCreateZone: (String, Double, Double, Double) -> Unit
+    onCreateZone: (String, Double, Double, Double) -> Unit,
+    onDeleteZone: (Int) -> Unit
 ) {
     var showNew by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -726,7 +759,10 @@ fun ZonesTab(
                                     color = Color(0xFF94A3B8)
                                 )
                             }
-                            Text("Ver en mapa", color = AccentPurple, fontSize = 12.sp)
+                            Text("Ver", color = AccentPurple, fontSize = 12.sp)
+                            IconButton(onClick = { onDeleteZone(g.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedWarn, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -801,6 +837,114 @@ fun AlertsTab(
 }
 
 @Composable
+fun MoreTab(
+    api: ApiClient,
+    vehicles: List<Vehicle>,
+    drivers: List<Driver>,
+    onRefreshDrivers: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var sub by remember { mutableIntStateOf(0) } // 0 = Conductores, 1 = Reportes
+    var newDriverName by remember { mutableStateOf("") }
+    var newDriverPhone by remember { mutableStateOf("") }
+    var repFecha by remember { mutableStateOf(java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date())) }
+    var repVehicle by remember { mutableStateOf(vehicles.firstOrNull()) }
+    var repSummary by remember { mutableStateOf<ReportSummary?>(null) }
+    var repLoading by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { sub = 0 },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = if (sub == 0) AccentPurple else CardDark)
+            ) { Text("Conductores (${drivers.size})") }
+            Button(
+                onClick = { sub = 1 },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = if (sub == 1) AccentPurple else CardDark)
+            ) { Text("Reportes") }
+        }
+
+        if (sub == 0) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = newDriverName, onValueChange = { newDriverName = it }, label = { Text("Nombre conductor") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = newDriverPhone, onValueChange = { newDriverPhone = it }, label = { Text("Teléfono") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            if (newDriverName.isNotBlank()) {
+                                scope.launch {
+                                    if (api.createDriver(newDriverName.trim(), newDriverPhone.trim())) {
+                                        newDriverName = ""; newDriverPhone = ""
+                                        onRefreshDrivers()
+                                    }
+                                }
+                            }
+                        },
+                        enabled = newDriverName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("+ Agregar Conductor") }
+                }
+            }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(drivers) { d ->
+                    Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Person, null, tint = AccentPurple)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(d.nombre, fontWeight = FontWeight.Bold, color = Color.White)
+                                if (d.telefono.isNotBlank()) Text(d.telefono, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                            }
+                            IconButton(onClick = {
+                                scope.launch { if (api.deleteDriver(d.id)) onRefreshDrivers() }
+                            }) { Icon(Icons.Default.Delete, null, tint = RedWarn, modifier = Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+            }
+        } else {
+            val vSel = repVehicle ?: vehicles.firstOrNull()
+            OutlinedTextField(
+                value = repFecha,
+                onValueChange = { repFecha = it },
+                label = { Text("Fecha (DD-MM-AAAA)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (vSel != null) {
+                Text("Vehículo: ${vSel.nombre} (${vSel.imei})", fontSize = 13.sp, color = Color.White)
+                Button(
+                    onClick = {
+                        repLoading = true
+                        val iso = try {
+                            val p = repFecha.trim().split("-", "/")
+                            if (p.size == 3 && p[2].length == 4) "${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}" else repFecha
+                        } catch (_: Exception) { repFecha }
+                        scope.launch {
+                            api.getReportSummary(vSel.id, iso).onSuccess { repSummary = it }
+                            repLoading = false
+                        }
+                    },
+                    enabled = !repLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (repLoading) "Consultando..." else "Consultar Reporte") }
+            }
+            if (repSummary != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Distancia recorrida: ${repSummary!!.distKm} km", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Velocidad máxima: ${repSummary!!.maxVel} km/h", color = Color(0xFFCBD5E1))
+                        Text("Visitas / paradas registradas: ${repSummary!!.visitasCount}", color = Color(0xFFCBD5E1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun VehicleControlSheet(
     vehicle: Vehicle,
     statusMsg: String?,
@@ -813,9 +957,13 @@ fun VehicleControlSheet(
     onToggleRoute: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Int) -> Unit,
+    onUpdateVehicle: (String, String, String) -> Unit,
     onCommand: (String) -> Unit
 ) {
-    var sheetTab by remember { mutableIntStateOf(0) } // 0 = Info, 1 = Comandos
+    var sheetTab by remember { mutableIntStateOf(0) } // 0 = Info, 1 = CMDs, 2 = Editar
+    var editNombre by remember(vehicle.id) { mutableStateOf(vehicle.nombre) }
+    var editPatente by remember(vehicle.id) { mutableStateOf(vehicle.patente) }
+    var editTipo by remember(vehicle.id) { mutableStateOf(vehicle.tipo) }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -834,6 +982,7 @@ fun VehicleControlSheet(
                 TabRow(selectedTabIndex = sheetTab, containerColor = Color.Transparent, contentColor = AccentPurple) {
                     Tab(selected = sheetTab == 0, onClick = { sheetTab = 0 }, text = { Text("INFO") })
                     Tab(selected = sheetTab == 1, onClick = { sheetTab = 1 }, text = { Text("CMDs") })
+                    Tab(selected = sheetTab == 2, onClick = { sheetTab = 2 }, text = { Text("EDITAR") })
                 }
 
                 if (sheetTab == 0) {
@@ -869,7 +1018,7 @@ fun VehicleControlSheet(
                             }
                         }
                     }
-                } else {
+                } else if (sheetTab == 1) {
                     val is403 = vehicle.protocolo == "coban403"
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(onClick = { onCommand(if (is403) "L" else "111") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = GreenOk)) {
@@ -886,6 +1035,15 @@ fun VehicleControlSheet(
                         Button(onClick = { onCommand(if (is403) "K" else "110") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6))) {
                             Text("Restaurar", fontSize = 12.sp)
                         }
+                    }
+                } else {
+                    OutlinedTextField(value = editNombre, onValueChange = { editNombre = it }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(value = editPatente, onValueChange = { editPatente = it }, label = { Text("Patente") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = editTipo, onValueChange = { editTipo = it }, label = { Text("Tipo (auto/moto/camion)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Button(onClick = { onUpdateVehicle(editNombre.trim(), editPatente.trim(), editTipo.trim()) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Guardar cambios")
                     }
                 }
 

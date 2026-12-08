@@ -66,6 +66,18 @@ data class RoutePoint(
     val fecha: String
 )
 
+data class Driver(
+    val id: Int,
+    val nombre: String,
+    val telefono: String
+)
+
+data class ReportSummary(
+    val distKm: String,
+    val maxVel: String,
+    val visitasCount: Int
+)
+
 class ApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("limen_tracer_prefs", Context.MODE_PRIVATE)
     private val baseUrl = "https://gps.limenseguridad.com"
@@ -383,6 +395,124 @@ class ApiClient(context: Context) {
                 if (res.isSuccessful) Result.success(true)
                 else Result.failure(Exception("Error ${res.code}"))
             }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGeofence(id: Int): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext false
+            val req = Request.Builder()
+                .url("$baseUrl/api/geocercas/$id")
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun updateVehicle(id: Int, nombre: String, patente: String, tipo: String, protocolo: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val body = JSONObject()
+                .put("nombre", nombre)
+                .put("patente", patente)
+                .put("tipo", tipo)
+                .put("protocolo", protocolo)
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/dispositivos/$id")
+                .header("Authorization", "Bearer $token")
+                .patch(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (res.isSuccessful) Result.success(true)
+                else Result.failure(Exception("Error ${res.code}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getDrivers(): Result<List<Driver>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/conductores")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext Result.failure(Exception("Error ${res.code}"))
+                val arr = JSONArray(res.body?.string() ?: "[]")
+                val list = mutableListOf<Driver>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(Driver(o.optInt("id"), o.optString("nombre", ""), o.optString("telefono", "")))
+                }
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createDriver(nombre: String, telefono: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext false
+            val body = JSONObject().put("nombre", nombre).put("telefono", telefono).toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/conductores")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun deleteDriver(id: Int): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext false
+            val req = Request.Builder()
+                .url("$baseUrl/api/conductores/$id")
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun getReportSummary(deviceId: Int, fechaIso: String): Result<ReportSummary> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val reqPos = Request.Builder()
+                .url("$baseUrl/api/reportes/posiciones/$deviceId?fecha=$fechaIso")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            var dist = "0"
+            var maxVel = "0"
+            client.newCall(reqPos).execute().use { res ->
+                if (res.isSuccessful) {
+                    val j = JSONObject(res.body?.string() ?: "{}")
+                    dist = j.optString("distKm", "0")
+                    maxVel = j.optString("maxVel", "0")
+                }
+            }
+            val reqVis = Request.Builder()
+                .url("$baseUrl/api/reportes/visitas/$deviceId?fecha=$fechaIso")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            var visCount = 0
+            client.newCall(reqVis).execute().use { res ->
+                if (res.isSuccessful) {
+                    val raw = res.body?.string() ?: "[]"
+                    if (raw.trim().startsWith("[")) visCount = JSONArray(raw).length()
+                }
+            }
+            Result.success(ReportSummary(dist, maxVel, visCount))
         } catch (e: Exception) {
             Result.failure(e)
         }
