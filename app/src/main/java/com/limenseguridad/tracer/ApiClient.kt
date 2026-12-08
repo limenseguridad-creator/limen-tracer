@@ -333,14 +333,16 @@ class ApiClient(context: Context) {
     suspend fun getRouteToday(deviceId: Int): Result<List<RoutePoint>> = withContext(Dispatchers.IO) {
         try {
             val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
             val req = Request.Builder()
-                .url("$baseUrl/api/reportes/posiciones/$deviceId")
+                .url("$baseUrl/api/reportes/posiciones/$deviceId?fecha=$today")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@withContext Result.failure(Exception("Error ${res.code}"))
-                val arr = JSONArray(res.body?.string() ?: "[]")
+                val json = JSONObject(res.body?.string() ?: "{}")
+                val arr = json.optJSONArray("puntos") ?: JSONArray()
                 val list = mutableListOf<RoutePoint>()
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)

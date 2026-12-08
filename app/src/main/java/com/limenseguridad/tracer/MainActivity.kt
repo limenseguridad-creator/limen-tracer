@@ -359,6 +359,12 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                     icon = { Icon(Icons.Default.Notifications, null) },
                     label = { Text("Alertas") }
                 )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
+                    icon = { Icon(Icons.Default.Place, null) },
+                    label = { Text("Zonas") }
+                )
             }
         }
     ) { padding ->
@@ -391,6 +397,9 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                         }
                     }
                 )
+                3 -> ZonesTab(geofences = geofences, onSelect = {
+                    tab = 0
+                })
             }
 
             if (selectedVehicle != null && tab == 0) {
@@ -598,6 +607,38 @@ fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZonesTab(geofences: List<Geofence>, onSelect: (Geofence) -> Unit) {
+    if (geofences.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("No hay zonas / geocercas configuradas", color = Color(0xFF94A3B8))
+        }
+        return
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(geofences) { g ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardDark),
+                modifier = Modifier.fillMaxWidth().clickable { onSelect(g) }
+            ) {
+                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Place, contentDescription = null, tint = AccentPurple)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(g.nombre, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            if (g.tipo == "poligono") "Polígono (${g.points.size} puntos)" else "Círculo · Radio ${g.radio.toInt()} m",
+                            fontSize = 12.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Text("Ver en mapa", color = AccentPurple, fontSize = 12.sp)
                 }
             }
         }
