@@ -235,6 +235,8 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) } // 0 = Mapa, 1 = Vehiculos, 2 = Alertas
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<GpsAlert>>(emptyList()) }
+    var historialPermitido by remember { mutableStateOf(false) }
+    var historialEventos by remember { mutableStateOf<List<GpsHistoryEvent>>(emptyList()) }
     var selectedVehicle by remember { mutableStateOf<Vehicle?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -246,6 +248,11 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
             }
         }.onFailure { if (it.message == "401") onLogout() }
         api.getAlerts().onSuccess { alerts = it }
+        val perm = api.getHistorialPermiso()
+        historialPermitido = perm
+        if (perm) {
+            api.getHistorialEventos().onSuccess { historialEventos = it }
+        }
     }
 
     // Real-time Socket.io + fallback polling
@@ -357,18 +364,88 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                     selectedVehicle = it
                     tab = 0
                 })
-                2 -> AlertsTab(alerts = alerts)
+                2 -> AlertsTab(
+                    alerts = alerts,
+                    historialPermitido = historialPermitido,
+                    historialEventos = historialEventos,
+                    onMarkAllRead = {
+                        scope.launch {
+                            if (api.marcarAlertasLeidas()) refreshData()
+                        }
+                    },
+                    onRefreshHistory = {
+                        scope.launch {
+                            api.getHistorialEventos().onSuccess { historialEventos = it }
+                        }
+                    }
+                )
             }
 
             if (selectedVehicle != null && tab == 0) {
+                // Botones flotantes arriba a la izquierda sobre el mapa (nunca tapados por el panel inferior)
+                val v = selectedVehicle!!
+                val is403 = v.protocolo == "coban403"
+                Row(
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                statusMsg = "Enviando Armar..."
+                                statusMsg = api.sendCommand(v.imei, if (is403) "L" else "111").getOrElse { it.message ?: "Error" }
+                            }
+                        },
+                        containerColor = GreenOk,
+                        contentColor = Color.Black,
+                        modifier = Modifier.size(44.dp)
+                    ) { Icon(Icons.Default.Lock, contentDescription = "Armar", modifier = Modifier.size(20.dp)) }
+
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                statusMsg = "Enviando Desarmar..."
+                                statusMsg = api.sendCommand(v.imei, if (is403) "M" else "112").getOrElse { it.message ?: "Error" }
+                            }
+                        },
+                        containerColor = Color(0xFF475569),
+                        contentColor = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    ) { Icon(Icons.Default.LockOpen, contentDescription = "Desarmar", modifier = Modifier.size(20.dp)) }
+
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                statusMsg = "Enviando Corte..."
+                                statusMsg = api.sendCommand(v.imei, if (is403) "J" else "109").getOrElse { it.message ?: "Error" }
+                            }
+                        },
+                        containerColor = RedWarn,
+                        contentColor = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    ) { Icon(Icons.Default.FlashOff, contentDescription = "Cortar Motor", modifier = Modifier.size(20.dp)) }
+
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                statusMsg = "Enviando Restaurar..."
+                                statusMsg = api.sendCommand(v.imei, if (is403) "K" else "110").getOrElse { it.message ?: "Error" }
+                            }
+                        },
+                        containerColor = Color(0xFF3B82F6),
+                        contentColor = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    ) { Icon(Icons.Default.FlashOn, contentDescription = "Restaurar Motor", modifier = Modifier.size(20.dp)) }
+                }
+
                 VehicleControlSheet(
-                    vehicle = selectedVehicle!!,
+                    vehicle = v,
                     statusMsg = statusMsg,
                     onClose = { selectedVehicle = null; statusMsg = null },
                     onCommand = { cmd ->
                         scope.launch {
                             statusMsg = "Enviando comando..."
-                            val res = api.sendCommand(selectedVehicle!!.imei, cmd)
+                            val res = api.sendCommand(v.imei, cmd)
                             statusMsg = res.getOrElse { it.message ?: "Error" }
                         }
                     }
@@ -448,18 +525,64 @@ fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
 }
 
 @Composable
-fun AlertsTab(alerts: List<GpsAlert>) {
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(alerts) { a ->
-            Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(a.tipo.uppercase(), fontWeight = FontWeight.Bold, color = RedWarn, fontSize = 12.sp)
-                        Text(a.fecha.take(16).replace("T", " "), fontSize = 11.sp, color = Color(0xFF94A3B8))
+fun AlertsTab(
+    alerts: List<GpsAlert>,
+    historialPermitido: Boolean,
+    historialEventos: List<GpsHistoryEvent>,
+    onMarkAllRead: () -> Unit,
+    onRefreshHistory: () -> Unit
+) {
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Alertas, 1 = Historial
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (historialPermitido) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { subTab = 0 },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (subTab == 0) AccentPurple else CardDark)
+                ) { Text("Alertas (${alerts.count { !it.leida }})") }
+                Button(
+                    onClick = { subTab = 1; onRefreshHistory() },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (subTab == 1) AccentPurple else CardDark)
+                ) { Text("Historial") }
+            }
+        }
+
+        if (subTab == 0) {
+            if (alerts.any { !it.leida }) {
+                TextButton(onClick = onMarkAllRead, modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp)) {
+                    Text("Marcar todas como leídas", color = AccentPurple, fontSize = 12.sp)
+                }
+            }
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(alerts) { a ->
+                    Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text(a.tipo.uppercase(), fontWeight = FontWeight.Bold, color = RedWarn, fontSize = 12.sp)
+                                Text(a.fecha.take(16).replace("T", " "), fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(a.dispositivo, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            if (a.mensaje.isNotBlank()) Text(a.mensaje, color = Color(0xFFCBD5E1), fontSize = 13.sp)
+                        }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(a.dispositivo, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    if (a.mensaje.isNotBlank()) Text(a.mensaje, color = Color(0xFFCBD5E1), fontSize = 13.sp)
+                }
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(historialEventos) { ev ->
+                    Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text(ev.tipo.uppercase(), fontWeight = FontWeight.Bold, color = AccentPurple, fontSize = 11.sp)
+                                Text(ev.fecha.take(19).replace("T", " "), fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
+                            Text(if (ev.vehiculoNombre.isNotBlank()) "${ev.vehiculoNombre} (${ev.imei})" else ev.imei, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            if (ev.detalle.isNotBlank()) Text(ev.detalle, color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
@@ -473,6 +596,7 @@ fun VehicleControlSheet(
     onClose: () -> Unit,
     onCommand: (String) -> Unit
 ) {
+    var sheetTab by remember { mutableIntStateOf(0) } // 0 = Info, 1 = Comandos
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -483,26 +607,39 @@ fun VehicleControlSheet(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(vehicle.nombre, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
-                        Text("${vehicle.imei} · ${vehicle.velocidad.toInt()} km/h · ACC: ${if (vehicle.acc) "ON" else "OFF"}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        Text("${vehicle.imei}${if (vehicle.patente.isNotBlank()) " · ${vehicle.patente}" else ""}", fontSize = 12.sp, color = Color(0xFF94A3B8))
                     }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, null) }
                 }
 
-                val is403 = vehicle.protocolo == "coban403"
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = { onCommand(if (is403) "L" else "111") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = GreenOk)) {
-                        Text("Armar", fontSize = 12.sp)
-                    }
-                    Button(onClick = { onCommand(if (is403) "M" else "112") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF475569))) {
-                        Text("Desarmar", fontSize = 12.sp)
-                    }
+                TabRow(selectedTabIndex = sheetTab, containerColor = Color.Transparent, contentColor = AccentPurple) {
+                    Tab(selected = sheetTab == 0, onClick = { sheetTab = 0 }, text = { Text("INFO") })
+                    Tab(selected = sheetTab == 1, onClick = { sheetTab = 1 }, text = { Text("CMDs") })
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = { onCommand(if (is403) "J" else "109") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = RedWarn)) {
-                        Text("Cortar Motor", fontSize = 12.sp)
+
+                if (sheetTab == 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Estado: ${if (vehicle.online) "Online" else "Offline"} · Velocidad: ${vehicle.velocidad.toInt()} km/h", fontSize = 13.sp, color = Color.White)
+                        Text("Motor (ACC): ${if (vehicle.acc) "Encendido" else "Apagado"} · Alarma: ${if (vehicle.armado) "Armada" else "Desarmada"}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                        Text("Corte Motor: ${if (vehicle.corteMotor) "ACTIVO" else "Normal"}${if (vehicle.bateria.isNotBlank()) " · Batería: ${vehicle.bateria}" else ""}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
                     }
-                    Button(onClick = { onCommand(if (is403) "K" else "110") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6))) {
-                        Text("Restaurar", fontSize = 12.sp)
+                } else {
+                    val is403 = vehicle.protocolo == "coban403"
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { onCommand(if (is403) "L" else "111") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = GreenOk)) {
+                            Text("Armar", fontSize = 12.sp)
+                        }
+                        Button(onClick = { onCommand(if (is403) "M" else "112") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF475569))) {
+                            Text("Desarmar", fontSize = 12.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { onCommand(if (is403) "J" else "109") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = RedWarn)) {
+                            Text("Cortar Motor", fontSize = 12.sp)
+                        }
+                        Button(onClick = { onCommand(if (is403) "K" else "110") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6))) {
+                            Text("Restaurar", fontSize = 12.sp)
+                        }
                     }
                 }
 

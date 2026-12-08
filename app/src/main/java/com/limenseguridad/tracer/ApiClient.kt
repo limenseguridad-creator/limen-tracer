@@ -38,6 +38,16 @@ data class GpsAlert(
     val leida: Boolean
 )
 
+data class GpsHistoryEvent(
+    val id: Long,
+    val fecha: String,
+    val imei: String,
+    val tipo: String,
+    val detalle: String,
+    val vehiculoNombre: String,
+    val velocidad: Double?
+)
+
 class ApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("limen_tracer_prefs", Context.MODE_PRIVATE)
     private val baseUrl = "https://gps.limenseguridad.com"
@@ -189,6 +199,68 @@ class ApiClient(context: Context) {
                 val msg = json.optString("mensaje", if (res.isSuccessful) "Comando enviado" else "Error")
                 if (res.isSuccessful && json.optBoolean("ok", false)) Result.success(msg)
                 else Result.failure(Exception(msg))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun marcarAlertasLeidas(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext false
+            val req = Request.Builder()
+                .url("$baseUrl/api/alertas/leer-todas")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun getHistorialPermiso(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext false
+            val req = Request.Builder()
+                .url("$baseUrl/api/mi-permiso-historial")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext false
+                val json = JSONObject(res.body?.string() ?: "{}")
+                json.optBoolean("permitido", false)
+            }
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun getHistorialEventos(): Result<List<GpsHistoryEvent>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/eventos-historial?limit=150")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext Result.failure(Exception("Error ${res.code}"))
+                val json = JSONObject(res.body?.string() ?: "{}")
+                val arr = json.optJSONArray("eventos") ?: JSONArray()
+                val list = mutableListOf<GpsHistoryEvent>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(
+                        GpsHistoryEvent(
+                            id = o.optLong("id"),
+                            fecha = o.optString("fecha", ""),
+                            imei = o.optString("imei", ""),
+                            tipo = o.optString("tipo", "evento"),
+                            detalle = o.optString("detalle", ""),
+                            vehiculoNombre = o.optString("vehiculo_nombre", ""),
+                            velocidad = if (o.isNull("velocidad")) null else o.optDouble("velocidad")
+                        )
+                    )
+                }
+                Result.success(list)
             }
         } catch (e: Exception) {
             Result.failure(e)
