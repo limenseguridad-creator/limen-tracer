@@ -47,6 +47,8 @@ import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
+import org.osmdroid.views.overlay.Polyline
 
 private val BgDark = Color(0xFF080B14)
 private val CardDark = Color(0xFF111827)
@@ -235,6 +237,8 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) } // 0 = Mapa, 1 = Vehiculos, 2 = Alertas
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<GpsAlert>>(emptyList()) }
+    var geofences by remember { mutableStateOf<List<Geofence>>(emptyList()) }
+    var routePoints by remember { mutableStateOf<List<RoutePoint>>(emptyList()) }
     var historialPermitido by remember { mutableStateOf(false) }
     var historialEventos by remember { mutableStateOf<List<GpsHistoryEvent>>(emptyList()) }
     var selectedVehicle by remember { mutableStateOf<Vehicle?>(null) }
@@ -248,6 +252,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
             }
         }.onFailure { if (it.message == "401") onLogout() }
         api.getAlerts().onSuccess { alerts = it }
+        api.getGeofences().onSuccess { geofences = it }
         val perm = api.getHistorialPermiso()
         historialPermitido = perm
         if (perm) {
@@ -359,9 +364,16 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
-                0 -> MapTab(vehicles = vehicles, selected = selectedVehicle, onSelect = { selectedVehicle = it })
+                0 -> MapTab(
+                    vehicles = vehicles,
+                    geofences = geofences,
+                    routePoints = routePoints,
+                    selected = selectedVehicle,
+                    onSelect = { selectedVehicle = it; routePoints = emptyList() }
+                )
                 1 -> VehiclesTab(vehicles = vehicles, onSelect = {
                     selectedVehicle = it
+                    routePoints = emptyList()
                     tab = 0
                 })
                 2 -> AlertsTab(
@@ -441,7 +453,21 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                 VehicleControlSheet(
                     vehicle = v,
                     statusMsg = statusMsg,
-                    onClose = { selectedVehicle = null; statusMsg = null },
+                    hasRoute = routePoints.isNotEmpty(),
+                    onClose = { selectedVehicle = null; statusMsg = null; routePoints = emptyList() },
+                    onToggleRoute = {
+                        if (routePoints.isNotEmpty()) {
+                            routePoints = emptyList()
+                        } else {
+                            scope.launch {
+                                statusMsg = "Cargando recorrido..."
+                                api.getRouteToday(v.id).onSuccess { pts ->
+                                    routePoints = pts
+                                    statusMsg = if (pts.isEmpty()) "Sin recorrido reciente" else "${pts.size} puntos cargados"
+                                }.onFailure { statusMsg = it.message ?: "Error cargando recorrido" }
+                            }
+                        }
+                    },
                     onCommand = { cmd ->
                         scope.launch {
                             statusMsg = "Enviando comando..."
@@ -456,7 +482,13 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
 }
 
 @Composable
-fun MapTab(vehicles: List<Vehicle>, selected: Vehicle?, onSelect: (Vehicle) -> Unit) {
+fun MapTab(
+    vehicles: List<Vehicle>,
+    geofences: List<Geofence>,
+    routePoints: List<RoutePoint>,
+    selected: Vehicle?,
+    onSelect: (Vehicle) -> Unit
+) {
     val context = LocalContext.current
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -470,6 +502,36 @@ fun MapTab(vehicles: List<Vehicle>, selected: Vehicle?, onSelect: (Vehicle) -> U
         },
         update = { map ->
             map.overlays.clear()
+
+            // Geocercas / Zonas
+            geofences.forEach { g ->
+                val baseColor = try { android.graphics.Color.parseColor(g.color) } catch (_: Exception) { android.graphics.Color.parseColor("#6366F1") }
+                val fillCol = android.graphics.Color.argb(45, android.graphics.Color.red(baseColor), android.graphics.Color.green(baseColor), android.graphics.Color.blue(baseColor))
+                val poly = Polygon(map).apply {
+                    title = g.nombre
+                    fillPaint.color = fillCol
+                    outlinePaint.color = baseColor
+                    outlinePaint.strokeWidth = 3f
+                    points = if (g.tipo == "poligono" && g.points.isNotEmpty()) {
+                        g.points.map { GeoPoint(it.first, it.second) }
+                    } else if (g.lat != null && g.lng != null) {
+                        Polygon.pointsAsCircle(GeoPoint(g.lat, g.lng), g.radio)
+                    } else emptyList()
+                }
+                if (poly.points.isNotEmpty()) map.overlays.add(poly)
+            }
+
+            // Recorrido del vehículo seleccionado
+            if (routePoints.size >= 2) {
+                val line = Polyline(map).apply {
+                    outlinePaint.color = android.graphics.Color.parseColor("#38BDF8")
+                    outlinePaint.strokeWidth = 7f
+                    setPoints(routePoints.map { GeoPoint(it.lat, it.lng) })
+                }
+                map.overlays.add(line)
+            }
+
+            // Marcadores de vehículos
             vehicles.filter { it.lat != null && it.lng != null }.forEach { v ->
                 val marker = Marker(map).apply {
                     position = GeoPoint(v.lat!!, v.lng!!)
@@ -493,31 +555,49 @@ fun MapTab(vehicles: List<Vehicle>, selected: Vehicle?, onSelect: (Vehicle) -> U
 
 @Composable
 fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(vehicles) { v ->
-            val stColor = Color(vehicleStatusColor(v))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = CardDark),
-                modifier = Modifier.fillMaxWidth().clickable { onSelect(v) }
-            ) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(38.dp).clip(CircleShape).background(stColor.copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(vehicleIcon(v.tipo), contentDescription = v.tipo, tint = stColor, modifier = Modifier.size(20.dp))
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(vehicles, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) vehicles
+        else vehicles.filter {
+            it.nombre.lowercase().contains(q) || it.imei.lowercase().contains(q) || it.patente.lowercase().contains(q)
+        }
+    }
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Buscar vehículo, IMEI o patente...") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered) { v ->
+                val stColor = Color(vehicleStatusColor(v))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    modifier = Modifier.fillMaxWidth().clickable { onSelect(v) }
+                ) {
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(38.dp).clip(CircleShape).background(stColor.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(vehicleIcon(v.tipo), contentDescription = v.tipo, tint = stColor, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(v.nombre, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("${v.imei}${if (v.patente.isNotBlank()) " · ${v.patente}" else ""}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        }
+                        Text(
+                            if (v.online) "${v.velocidad.toInt()} km/h" else "Offline",
+                            color = stColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(v.nombre, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text("${v.imei}${if (v.patente.isNotBlank()) " · ${v.patente}" else ""}", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                    }
-                    Text(
-                        if (v.online) "${v.velocidad.toInt()} km/h" else "Offline",
-                        color = stColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
             }
         }
@@ -593,7 +673,9 @@ fun AlertsTab(
 fun VehicleControlSheet(
     vehicle: Vehicle,
     statusMsg: String?,
+    hasRoute: Boolean,
     onClose: () -> Unit,
+    onToggleRoute: () -> Unit,
     onCommand: (String) -> Unit
 ) {
     var sheetTab by remember { mutableIntStateOf(0) } // 0 = Info, 1 = Comandos
@@ -622,6 +704,12 @@ fun VehicleControlSheet(
                         Text("Estado: ${if (vehicle.online) "Online" else "Offline"} · Velocidad: ${vehicle.velocidad.toInt()} km/h", fontSize = 13.sp, color = Color.White)
                         Text("Motor (ACC): ${if (vehicle.acc) "Encendido" else "Apagado"} · Alarma: ${if (vehicle.armado) "Armada" else "Desarmada"}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
                         Text("Corte Motor: ${if (vehicle.corteMotor) "ACTIVO" else "Normal"}${if (vehicle.bateria.isNotBlank()) " · Batería: ${vehicle.bateria}" else ""}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(onClick = onToggleRoute, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Timeline, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (hasRoute) "Ocultar recorrido" else "Ver recorrido")
+                        }
                     }
                 } else {
                     val is403 = vehicle.protocolo == "coban403"

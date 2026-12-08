@@ -48,6 +48,24 @@ data class GpsHistoryEvent(
     val velocidad: Double?
 )
 
+data class Geofence(
+    val id: Int,
+    val nombre: String,
+    val tipo: String,
+    val lat: Double?,
+    val lng: Double?,
+    val radio: Double,
+    val color: String,
+    val points: List<Pair<Double, Double>>
+)
+
+data class RoutePoint(
+    val lat: Double,
+    val lng: Double,
+    val velocidad: Double,
+    val fecha: String
+)
+
 class ApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("limen_tracer_prefs", Context.MODE_PRIVATE)
     private val baseUrl = "https://gps.limenseguridad.com"
@@ -259,6 +277,83 @@ class ApiClient(context: Context) {
                             velocidad = if (o.isNull("velocidad")) null else o.optDouble("velocidad")
                         )
                     )
+                }
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getGeofences(): Result<List<Geofence>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/geocercas")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext Result.failure(Exception("Error ${res.code}"))
+                val arr = JSONArray(res.body?.string() ?: "[]")
+                val list = mutableListOf<Geofence>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val pts = mutableListOf<Pair<Double, Double>>()
+                    val coordsStr = o.optString("coordenadas", "")
+                    if (coordsStr.isNotBlank() && coordsStr != "null") {
+                        try {
+                            val cArr = JSONArray(coordsStr)
+                            for (j in 0 until cArr.length()) {
+                                val p = cArr.getJSONArray(j)
+                                pts.add(Pair(p.getDouble(0), p.getDouble(1)))
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    list.add(
+                        Geofence(
+                            id = o.optInt("id"),
+                            nombre = o.optString("nombre", "Zona"),
+                            tipo = o.optString("tipo", "circulo"),
+                            lat = if (o.isNull("lat")) null else o.optDouble("lat"),
+                            lng = if (o.isNull("lng")) null else o.optDouble("lng"),
+                            radio = o.optDouble("radio", 200.0),
+                            color = o.optString("color", "#6366F1"),
+                            points = pts
+                        )
+                    )
+                }
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getRouteToday(deviceId: Int): Result<List<RoutePoint>> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val req = Request.Builder()
+                .url("$baseUrl/api/reportes/posiciones/$deviceId")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext Result.failure(Exception("Error ${res.code}"))
+                val arr = JSONArray(res.body?.string() ?: "[]")
+                val list = mutableListOf<RoutePoint>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    if (!o.isNull("lat") && !o.isNull("lng")) {
+                        list.add(
+                            RoutePoint(
+                                lat = o.optDouble("lat"),
+                                lng = o.optDouble("lng"),
+                                velocidad = o.optDouble("velocidad", 0.0),
+                                fecha = o.optString("fecha", "")
+                            )
+                        )
+                    }
                 }
                 Result.success(list)
             }
