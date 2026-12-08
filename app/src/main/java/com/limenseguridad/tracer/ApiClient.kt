@@ -330,12 +330,11 @@ class ApiClient(context: Context) {
         }
     }
 
-    suspend fun getRouteToday(deviceId: Int): Result<List<RoutePoint>> = withContext(Dispatchers.IO) {
+    suspend fun getRouteByDate(deviceId: Int, fecha: String): Result<List<RoutePoint>> = withContext(Dispatchers.IO) {
         try {
             val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
-            val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
             val req = Request.Builder()
-                .url("$baseUrl/api/reportes/posiciones/$deviceId?fecha=$today")
+                .url("$baseUrl/api/reportes/posiciones/$deviceId?fecha=$fecha")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
@@ -358,6 +357,31 @@ class ApiClient(context: Context) {
                     }
                 }
                 Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGeofence(nombre: String, lat: Double, lng: Double, radio: Double): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val token = getToken() ?: return@withContext Result.failure(Exception("Sesión expirada"))
+            val body = JSONObject()
+                .put("nombre", nombre)
+                .put("tipo", "circulo")
+                .put("lat", lat)
+                .put("lng", lng)
+                .put("radio", radio)
+                .put("color", "#6366F1")
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/geocercas")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (res.isSuccessful) Result.success(true)
+                else Result.failure(Exception("Error ${res.code}"))
             }
         } catch (e: Exception) {
             Result.failure(e)

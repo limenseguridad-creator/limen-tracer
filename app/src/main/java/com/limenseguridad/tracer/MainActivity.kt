@@ -239,6 +239,9 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     var alerts by remember { mutableStateOf<List<GpsAlert>>(emptyList()) }
     var geofences by remember { mutableStateOf<List<Geofence>>(emptyList()) }
     var routePoints by remember { mutableStateOf<List<RoutePoint>>(emptyList()) }
+    var playbackIdx by remember { mutableIntStateOf(-1) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var routeDate by remember { mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())) }
     var historialPermitido by remember { mutableStateOf(false) }
     var historialEventos by remember { mutableStateOf<List<GpsHistoryEvent>>(emptyList()) }
     var selectedVehicle by remember { mutableStateOf<Vehicle?>(null) }
@@ -300,6 +303,17 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
         }
         onDispose {
             try { socket?.disconnect(); socket?.off() } catch (_: Exception) {}
+        }
+    }
+
+    LaunchedEffect(isPlaying, routePoints) {
+        if (isPlaying && routePoints.isNotEmpty()) {
+            if (playbackIdx < 0 || playbackIdx >= routePoints.lastIndex) playbackIdx = 0
+            while (isPlaying && playbackIdx < routePoints.lastIndex) {
+                delay(450)
+                playbackIdx++
+            }
+            isPlaying = false
         }
     }
 
@@ -374,12 +388,15 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                     vehicles = vehicles,
                     geofences = geofences,
                     routePoints = routePoints,
+                    playbackIdx = playbackIdx,
                     selected = selectedVehicle,
-                    onSelect = { selectedVehicle = it; routePoints = emptyList() }
+                    onSelect = { selectedVehicle = it; routePoints = emptyList(); playbackIdx = -1; isPlaying = false }
                 )
                 1 -> VehiclesTab(vehicles = vehicles, onSelect = {
                     selectedVehicle = it
                     routePoints = emptyList()
+                    playbackIdx = -1
+                    isPlaying = false
                     tab = 0
                 })
                 2 -> AlertsTab(
@@ -397,9 +414,19 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                         }
                     }
                 )
-                3 -> ZonesTab(geofences = geofences, onSelect = {
-                    tab = 0
-                })
+                3 -> ZonesTab(
+                    geofences = geofences,
+                    defaultLat = selectedVehicle?.lat ?: vehicles.firstOrNull { it.lat != null }?.lat ?: -31.6107,
+                    defaultLng = selectedVehicle?.lng ?: vehicles.firstOrNull { it.lng != null }?.lng ?: -60.6973,
+                    onSelect = { tab = 0 },
+                    onCreateZone = { nom, lat, lng, rad ->
+                        scope.launch {
+                            api.createGeofence(nom, lat, lng, rad).onSuccess {
+                                api.getGeofences().onSuccess { geofences = it }
+                            }
+                        }
+                    }
+                )
             }
 
             if (selectedVehicle != null && tab == 0) {
@@ -462,21 +489,29 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                 VehicleControlSheet(
                     vehicle = v,
                     statusMsg = statusMsg,
-                    hasRoute = routePoints.isNotEmpty(),
-                    onClose = { selectedVehicle = null; statusMsg = null; routePoints = emptyList() },
+                    routePoints = routePoints,
+                    routeDate = routeDate,
+                    playbackIdx = playbackIdx,
+                    isPlaying = isPlaying,
+                    onRouteDateChange = { routeDate = it },
+                    onClose = { selectedVehicle = null; statusMsg = null; routePoints = emptyList(); playbackIdx = -1; isPlaying = false },
                     onToggleRoute = {
                         if (routePoints.isNotEmpty()) {
-                            routePoints = emptyList()
+                            routePoints = emptyList(); playbackIdx = -1; isPlaying = false
                         } else {
                             scope.launch {
-                                statusMsg = "Cargando recorrido..."
-                                api.getRouteToday(v.id).onSuccess { pts ->
+                                statusMsg = "Cargando recorrido ($routeDate)..."
+                                api.getRouteByDate(v.id, routeDate).onSuccess { pts ->
                                     routePoints = pts
-                                    statusMsg = if (pts.isEmpty()) "Sin recorrido reciente" else "${pts.size} puntos cargados"
+                                    playbackIdx = if (pts.isNotEmpty()) 0 else -1
+                                    isPlaying = false
+                                    statusMsg = if (pts.isEmpty()) "Sin recorrido para $routeDate" else "${pts.size} puntos cargados"
                                 }.onFailure { statusMsg = it.message ?: "Error cargando recorrido" }
                             }
                         }
                     },
+                    onPlayPause = { isPlaying = !isPlaying },
+                    onSeek = { idx -> isPlaying = false; playbackIdx = idx },
                     onCommand = { cmd ->
                         scope.launch {
                             statusMsg = "Enviando comando..."
@@ -495,6 +530,7 @@ fun MapTab(
     vehicles: List<Vehicle>,
     geofences: List<Geofence>,
     routePoints: List<RoutePoint>,
+    playbackIdx: Int,
     selected: Vehicle?,
     onSelect: (Vehicle) -> Unit
 ) {
@@ -538,6 +574,16 @@ fun MapTab(
                     setPoints(routePoints.map { GeoPoint(it.lat, it.lng) })
                 }
                 map.overlays.add(line)
+            }
+            if (playbackIdx in routePoints.indices) {
+                val pt = routePoints[playbackIdx]
+                val playMarker = Marker(map).apply {
+                    position = GeoPoint(pt.lat, pt.lng)
+                    title = "${pt.velocidad.toInt()} km/h · ${pt.fecha.take(19).replace("T", " ")}"
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                }
+                map.overlays.add(playMarker)
+                map.controller.animateTo(GeoPoint(pt.lat, pt.lng))
             }
 
             // Marcadores de vehículos
@@ -614,31 +660,71 @@ fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
 }
 
 @Composable
-fun ZonesTab(geofences: List<Geofence>, onSelect: (Geofence) -> Unit) {
-    if (geofences.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No hay zonas / geocercas configuradas", color = Color(0xFF94A3B8))
+fun ZonesTab(
+    geofences: List<Geofence>,
+    defaultLat: Double,
+    defaultLng: Double,
+    onSelect: (Geofence) -> Unit,
+    onCreateZone: (String, Double, Double, Double) -> Unit
+) {
+    var showNew by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newRadius by remember { mutableStateOf("250") }
+
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { showNew = !showNew }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (showNew) "Cancelar" else "Nueva Zona (Círculo)")
         }
-        return
-    }
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(geofences) { g ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = CardDark),
-                modifier = Modifier.fillMaxWidth().clickable { onSelect(g) }
-            ) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Place, contentDescription = null, tint = AccentPurple)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(g.nombre, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text(
-                            if (g.tipo == "poligono") "Polígono (${g.points.size} puntos)" else "Círculo · Radio ${g.radio.toInt()} m",
-                            fontSize = 12.sp,
-                            color = Color(0xFF94A3B8)
-                        )
+
+        if (showNew) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Nombre de la zona") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = newRadius, onValueChange = { newRadius = it }, label = { Text("Radio (metros)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Centro: ${"%.5f".format(defaultLat)}, ${"%.5f".format(defaultLng)}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                    Button(
+                        onClick = {
+                            val r = newRadius.toDoubleOrNull() ?: 250.0
+                            if (newName.isNotBlank()) {
+                                onCreateZone(newName.trim(), defaultLat, defaultLng, r)
+                                newName = ""
+                                showNew = false
+                            }
+                        },
+                        enabled = newName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Guardar Zona") }
+                }
+            }
+        }
+
+        if (geofences.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No hay zonas / geocercas configuradas", color = Color(0xFF94A3B8))
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(geofences) { g ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = CardDark),
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(g) }
+                    ) {
+                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Place, contentDescription = null, tint = AccentPurple)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(g.nombre, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text(
+                                    if (g.tipo == "poligono") "Polígono (${g.points.size} puntos)" else "Círculo · Radio ${g.radio.toInt()} m",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF94A3B8)
+                                )
+                            }
+                            Text("Ver en mapa", color = AccentPurple, fontSize = 12.sp)
+                        }
                     }
-                    Text("Ver en mapa", color = AccentPurple, fontSize = 12.sp)
                 }
             }
         }
@@ -714,9 +800,15 @@ fun AlertsTab(
 fun VehicleControlSheet(
     vehicle: Vehicle,
     statusMsg: String?,
-    hasRoute: Boolean,
+    routePoints: List<RoutePoint>,
+    routeDate: String,
+    playbackIdx: Int,
+    isPlaying: Boolean,
+    onRouteDateChange: (String) -> Unit,
     onClose: () -> Unit,
     onToggleRoute: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Int) -> Unit,
     onCommand: (String) -> Unit
 ) {
     var sheetTab by remember { mutableIntStateOf(0) } // 0 = Info, 1 = Comandos
@@ -746,10 +838,31 @@ fun VehicleControlSheet(
                         Text("Motor (ACC): ${if (vehicle.acc) "Encendido" else "Apagado"} · Alarma: ${if (vehicle.armado) "Armada" else "Desarmada"}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
                         Text("Corte Motor: ${if (vehicle.corteMotor) "ACTIVO" else "Normal"}${if (vehicle.bateria.isNotBlank()) " · Batería: ${vehicle.bateria}" else ""}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
                         Spacer(Modifier.height(4.dp))
-                        OutlinedButton(onClick = onToggleRoute, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Timeline, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (hasRoute) "Ocultar recorrido" else "Ver recorrido")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = routeDate,
+                                onValueChange = onRouteDateChange,
+                                label = { Text("Fecha (AAAA-MM-DD)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = onToggleRoute) {
+                                Text(if (routePoints.isNotEmpty()) "Ocultar" else "Recorrido")
+                            }
+                        }
+                        if (routePoints.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                IconButton(onClick = onPlayPause) {
+                                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = AccentPurple)
+                                }
+                                Slider(
+                                    value = playbackIdx.coerceAtLeast(0).toFloat(),
+                                    onValueChange = { onSeek(it.toInt()) },
+                                    valueRange = 0f..(routePoints.lastIndex.coerceAtLeast(1)).toFloat(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("${playbackIdx + 1}/${routePoints.size}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
                         }
                     }
                 } else {
