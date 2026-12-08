@@ -241,7 +241,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     var routePoints by remember { mutableStateOf<List<RoutePoint>>(emptyList()) }
     var playbackIdx by remember { mutableIntStateOf(-1) }
     var isPlaying by remember { mutableStateOf(false) }
-    var routeDate by remember { mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())) }
+    var routeDate by remember { mutableStateOf(java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date())) }
     var historialPermitido by remember { mutableStateOf(false) }
     var historialEventos by remember { mutableStateOf<List<GpsHistoryEvent>>(emptyList()) }
     var selectedVehicle by remember { mutableStateOf<Vehicle?>(null) }
@@ -500,8 +500,12 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                             routePoints = emptyList(); playbackIdx = -1; isPlaying = false
                         } else {
                             scope.launch {
+                                val apiDate = try {
+                                    val p = routeDate.trim().split("-", "/")
+                                    if (p.size == 3 && p[2].length == 4) "${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}" else routeDate
+                                } catch (_: Exception) { routeDate }
                                 statusMsg = "Cargando recorrido ($routeDate)..."
-                                api.getRouteByDate(v.id, routeDate).onSuccess { pts ->
+                                api.getRouteByDate(v.id, apiDate).onSuccess { pts ->
                                     routePoints = pts
                                     playbackIdx = if (pts.isNotEmpty()) 0 else -1
                                     isPlaying = false
@@ -842,7 +846,7 @@ fun VehicleControlSheet(
                             OutlinedTextField(
                                 value = routeDate,
                                 onValueChange = onRouteDateChange,
-                                label = { Text("Fecha (AAAA-MM-DD)") },
+                                label = { Text("Fecha (DD-MM-AAAA)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
