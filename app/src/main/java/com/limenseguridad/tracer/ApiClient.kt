@@ -89,6 +89,8 @@ class ApiClient(context: Context) {
 
     fun getToken(): String? = prefs.getString("token", null)
     fun getUserName(): String = prefs.getString("user_name", "Usuario") ?: "Usuario"
+    fun getUserRole(): String = prefs.getString("user_role", "cliente") ?: "cliente"
+    fun canManageFleet(): Boolean = getUserRole() in listOf("admin", "tecnico", "operador", "dealer", "gps-jefe", "gps-control")
 
     fun logout() {
         prefs.edit().clear().apply()
@@ -110,7 +112,8 @@ class ApiClient(context: Context) {
                 val token = json.getString("token")
                 val userObj = json.optJSONObject("usuario")
                 val nombre = userObj?.optString("nombre", email) ?: email
-                prefs.edit().putString("token", token).putString("user_name", nombre).apply()
+                val rol = userObj?.optString("rol", "cliente") ?: "cliente"
+                prefs.edit().putString("token", token).putString("user_name", nombre).putString("user_role", rol).apply()
                 Result.success(nombre)
             }
         } catch (e: Exception) {
@@ -134,7 +137,8 @@ class ApiClient(context: Context) {
                 val token = json.getString("token")
                 val userObj = json.optJSONObject("usuario")
                 val nombre = userObj?.optString("nombre", email) ?: email
-                prefs.edit().putString("token", token).putString("user_name", nombre).apply()
+                val rol = userObj?.optString("rol", "cliente") ?: "cliente"
+                prefs.edit().putString("token", token).putString("user_name", nombre).putString("user_role", rol).apply()
                 Result.success(nombre)
             }
         } catch (e: Exception) {

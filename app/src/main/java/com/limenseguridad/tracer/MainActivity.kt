@@ -234,7 +234,8 @@ fun LoginScreen(api: ApiClient, onLoggedIn: () -> Unit) {
 @Composable
 fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0 = Mapa, 1 = Vehiculos, 2 = Alertas
+    val canManage = remember { api.canManageFleet() }
+    var tab by remember { mutableIntStateOf(0) } // 0 = Mapa, 1 = Vehiculos, 2 = Alertas, 3 = Zonas, 4 = Mas
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<GpsAlert>>(emptyList()) }
     var geofences by remember { mutableStateOf<List<Geofence>>(emptyList()) }
@@ -424,6 +425,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                 )
                 3 -> ZonesTab(
                     geofences = geofences,
+                    canManage = canManage,
                     defaultLat = selectedVehicle?.lat ?: vehicles.firstOrNull { it.lat != null }?.lat ?: -31.6107,
                     defaultLng = selectedVehicle?.lng ?: vehicles.firstOrNull { it.lng != null }?.lng ?: -60.6973,
                     onSelect = { tab = 0 },
@@ -444,6 +446,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
                 )
                 4 -> MoreTab(
                     api = api,
+                    canManage = canManage,
                     vehicles = vehicles,
                     drivers = drivers,
                     onRefreshDrivers = {
@@ -511,6 +514,7 @@ fun MainScreen(api: ApiClient, onLogout: () -> Unit) {
 
                 VehicleControlSheet(
                     vehicle = v,
+                    canManage = canManage,
                     statusMsg = statusMsg,
                     routePoints = routePoints,
                     routeDate = routeDate,
@@ -698,6 +702,7 @@ fun VehiclesTab(vehicles: List<Vehicle>, onSelect: (Vehicle) -> Unit) {
 @Composable
 fun ZonesTab(
     geofences: List<Geofence>,
+    canManage: Boolean,
     defaultLat: Double,
     defaultLng: Double,
     onSelect: (Geofence) -> Unit,
@@ -709,10 +714,12 @@ fun ZonesTab(
     var newRadius by remember { mutableStateOf("250") }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { showNew = !showNew }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (showNew) "Cancelar" else "Nueva Zona (Círculo)")
+        if (canManage) {
+            Button(onClick = { showNew = !showNew }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (showNew) "Cancelar" else "Nueva Zona (Círculo)")
+            }
         }
 
         if (showNew) {
@@ -760,8 +767,10 @@ fun ZonesTab(
                                 )
                             }
                             Text("Ver", color = AccentPurple, fontSize = 12.sp)
-                            IconButton(onClick = { onDeleteZone(g.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedWarn, modifier = Modifier.size(18.dp))
+                            if (canManage) {
+                                IconButton(onClick = { onDeleteZone(g.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedWarn, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -839,12 +848,13 @@ fun AlertsTab(
 @Composable
 fun MoreTab(
     api: ApiClient,
+    canManage: Boolean,
     vehicles: List<Vehicle>,
     drivers: List<Driver>,
     onRefreshDrivers: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var sub by remember { mutableIntStateOf(0) } // 0 = Conductores, 1 = Reportes
+    var sub by remember { mutableIntStateOf(if (canManage) 0 else 1) } // 0 = Conductores, 1 = Reportes
     var newDriverName by remember { mutableStateOf("") }
     var newDriverPhone by remember { mutableStateOf("") }
     var repFecha by remember { mutableStateOf(java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date())) }
@@ -853,17 +863,19 @@ fun MoreTab(
     var repLoading by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { sub = 0 },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = if (sub == 0) AccentPurple else CardDark)
-            ) { Text("Conductores (${drivers.size})") }
-            Button(
-                onClick = { sub = 1 },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = if (sub == 1) AccentPurple else CardDark)
-            ) { Text("Reportes") }
+        if (canManage) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { sub = 0 },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (sub == 0) AccentPurple else CardDark)
+                ) { Text("Conductores (${drivers.size})") }
+                Button(
+                    onClick = { sub = 1 },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (sub == 1) AccentPurple else CardDark)
+                ) { Text("Reportes") }
+            }
         }
 
         if (sub == 0) {
@@ -947,6 +959,7 @@ fun MoreTab(
 @Composable
 fun VehicleControlSheet(
     vehicle: Vehicle,
+    canManage: Boolean,
     statusMsg: String?,
     routePoints: List<RoutePoint>,
     routeDate: String,
@@ -982,7 +995,9 @@ fun VehicleControlSheet(
                 TabRow(selectedTabIndex = sheetTab, containerColor = Color.Transparent, contentColor = AccentPurple) {
                     Tab(selected = sheetTab == 0, onClick = { sheetTab = 0 }, text = { Text("INFO") })
                     Tab(selected = sheetTab == 1, onClick = { sheetTab = 1 }, text = { Text("CMDs") })
-                    Tab(selected = sheetTab == 2, onClick = { sheetTab = 2 }, text = { Text("EDITAR") })
+                    if (canManage) {
+                        Tab(selected = sheetTab == 2, onClick = { sheetTab = 2 }, text = { Text("EDITAR") })
+                    }
                 }
 
                 if (sheetTab == 0) {
